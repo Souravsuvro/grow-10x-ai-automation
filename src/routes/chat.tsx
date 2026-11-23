@@ -1,8 +1,8 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Shell } from "@/components/shell";
-import { listClients } from "@/lib/grow/api";
+import { intakeContent, listClients } from "@/lib/grow/api";
 import { listChat, newChat, sendChat } from "@/lib/grow/chat";
 
 export const Route = createFileRoute("/chat")({
@@ -18,16 +18,16 @@ export const Route = createFileRoute("/chat")({
 });
 
 const LANES = [
-  { id: "website", label: "Website" },
-  { id: "seo", label: "SEO" },
-  { id: "listings", label: "Listings" },
-  { id: "leads", label: "Leads" },
-  { id: "care", label: "Care" },
-  { id: "ads", label: "Ads" },
-  { id: "meta", label: "Meta" },
-  { id: "research", label: "Research" },
-  { id: "design", label: "Design" },
-  { id: "outreach", label: "Outreach" },
+  { id: "website", label: "Website", hint: "Pages that convert" },
+  { id: "seo", label: "SEO", hint: "Local + AI search" },
+  { id: "listings", label: "Listings", hint: "GBP and directories" },
+  { id: "leads", label: "Leads", hint: "Magnets and follow-ups" },
+  { id: "care", label: "Care", hint: "Booking and recovery" },
+  { id: "ads", label: "Ads", hint: "Google to YouTube" },
+  { id: "meta", label: "Meta", hint: "FB and Instagram" },
+  { id: "research", label: "Research", hint: "Market and rivals" },
+  { id: "design", label: "Design", hint: "Briefs and layouts" },
+  { id: "outreach", label: "Outreach", hint: "Email you send" },
 ] as const;
 
 type LaneId = (typeof LANES)[number]["id"];
@@ -47,7 +47,7 @@ const PROMPTS: Record<LaneId, { label: string; text: string }[]> = {
   listings: [
     { label: "GBP pack", text: "Draft Google Business Profile copy: primary category, services list, description under 750 characters, and three Q and A pairs. Flag missing hours, phone, or address. Do not invent NAP. Do not claim the listing was updated." },
     { label: "Apple and Bing", text: "Draft Apple Business Connect and Bing Places descriptions that match the same NAP and category language. Flag anything missing. Do not invent hours or phone." },
-    { label: "Directory pack", text: "Draft one industry directory profile: name, category, short description, services, and three tags. Use only facts from the studio. Mark gaps." },
+    { label: "Directory pack", text: "Draft one industry directory profile: name, category, services, and three tags. Use only facts from the studio. Mark gaps." },
     { label: "NAP audit", text: "Compare these listing snippets for name, address, and phone consistency. List mismatches only. Snippets:\n" },
   ],
   leads: [
@@ -104,21 +104,92 @@ const PROMPTS: Record<LaneId, { label: string; text: string }[]> = {
   ],
 };
 
+const STARTERS: { lane: LaneId; label: string; text: string }[] = [
+  { lane: "website", label: "Draft a homepage", text: PROMPTS.website[0].text },
+  { lane: "listings", label: "GBP description pack", text: PROMPTS.listings[0].text },
+  { lane: "ads", label: "Two Google Ads", text: PROMPTS.ads[0].text },
+  { lane: "care", label: "Care booking script", text: PROMPTS.care[4].text },
+  { lane: "seo", label: "GEO article outline", text: PROMPTS.seo[1].text },
+  { lane: "leads", label: "Lead magnet outline", text: PROMPTS.leads[0].text },
+];
+
 function ChatPage() {
   const data = Route.useLoaderData();
   const prompt = Route.useSearch().prompt ?? "";
   const router = useRouter();
   const send = useServerFn(sendChat);
   const start = useServerFn(newChat);
+  const intake = useServerFn(intakeContent);
   const [clientId, setClientId] = useState(data.clients[0]?.id ?? 0);
   const [lane, setLane] = useState<LaneId>("website");
   const [draft, setDraft] = useState(prompt);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (prompt) setDraft(prompt);
   }, [prompt]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [data.chat.messages.length, busy]);
+
+  const empty = data.chat.messages.length === 0;
+  const studioName = data.clients.find((c) => c.id === clientId)?.business_name ?? "this studio";
+
+  function applyPrompt(text: string, nextLane?: LaneId) {
+    if (nextLane) setLane(nextLane);
+    setDraft((current) => (current.trim() ? `${current.trim()}\n${text}` : text));
+    textareaRef.current?.focus();
+  }
+
+  async function onSend() {
+    if (busy || !draft.trim()) return;
+    setBusy(true);
+    setNote("");
+    try {
+      const result = await send({ data: { threadId: data.chat.thread?.id ?? 0, clientId, text: draft } });
+      setDraft("");
+      setNote(result.model === "grok-4.5" ? "" : "Saved a checklist because Grok is not available.");
+      await router.invalidate();
+    } catch (err: unknown) {
+      setNote(err instanceof Error ? err.message : "Could not send");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveToPipeline(content: string, messageId: number) {
+    if (!clientId) {
+      setNote("Pick a studio first.");
+      return;
+    }
+    setSavingId(messageId);
+    setNote("");
+    try {
+      const topic = content.replace(/\s+/g, " ").trim().slice(0, 80) || "Chat draft";
+      await intake({
+        data: {
+          clientId,
+          topic,
+          raw: content.slice(0, 8000),
+          platform: "linkedin",
+          contentType: "chat",
+          campaign: lane,
+        },
+      });
+      setNote("Saved to Pipeline. Approve it there, then queue the week.");
+      await router.invalidate();
+    } catch (err: unknown) {
+      setNote(err instanceof Error ? err.message : "Could not save to Pipeline");
+    } finally {
+      setSavingId(null);
+    }
+  }
 
   return (
     <Shell>
@@ -157,12 +228,32 @@ function ChatPage() {
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-          {data.chat.messages.length === 0 && (
-            <p className="text-sm text-muted">
-              Pick a desk for website, SEO, listings, leads, care, ads, or outreach. The reply is a draft you copy. Nothing is posted, mailed, or spent from this page.
-            </p>
+        <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+          {empty && (
+            <div className="space-y-4 rounded-[var(--radius)] border border-line bg-surface p-5">
+              <div>
+                <p className="font-display text-2xl text-fg">What do you need for {studioName}?</p>
+                <p className="mt-1 text-sm text-muted">
+                  Pick a starter. The desk drafts. You copy, or save to Pipeline and approve before the week queues it.
+                </p>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {STARTERS.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="rounded-xl border border-line bg-bg px-4 py-3 text-left transition hover:border-brass"
+                    onClick={() => applyPrompt(item.text, item.lane)}
+                  >
+                    <span className="block text-sm font-medium text-fg">{item.label}</span>
+                    <span className="mt-0.5 block text-xs text-muted">{LANES.find((l) => l.id === item.lane)?.hint}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-muted">Nothing is posted, mailed, or spent from this page.</p>
+            </div>
           )}
+
           {data.chat.messages.map((message) => (
             <div key={message.id} className={message.role === "user" ? "flex justify-end" : "flex justify-start"}>
               <div
@@ -173,36 +264,47 @@ function ChatPage() {
                 <p className="mb-1 text-xs uppercase tracking-wide text-muted">{message.role === "user" ? "You" : "Desk"}</p>
                 <p className="whitespace-pre-wrap">{message.content.replace(/\*\*/g, "").replace(/^#{1,3} /gm, "")}</p>
                 {message.role === "assistant" && (
-                  <button
-                    type="button"
-                    className="mt-3 min-h-11 text-sm text-brass"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(message.content).then(() => setNote("Copied."));
-                    }}
-                  >
-                    Copy
-                  </button>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="min-h-10 rounded-full border border-line px-3 text-sm text-fg"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(message.content).then(() => setNote("Copied."));
+                      }}
+                    >
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingId === message.id}
+                      className="min-h-10 rounded-full bg-brass px-3 text-sm font-medium text-ink disabled:opacity-60"
+                      onClick={() => void saveToPipeline(message.content, message.id)}
+                    >
+                      {savingId === message.id ? "Saving…" : "Save to Pipeline"}
+                    </button>
+                    <Link to="/pipeline" className="inline-flex min-h-10 items-center rounded-full border border-line px-3 text-sm text-muted">
+                      Open Pipeline
+                    </Link>
+                  </div>
                 )}
               </div>
             </div>
           ))}
+
+          {busy && (
+            <div className="flex justify-start">
+              <div className="rounded-[var(--radius)] border border-line bg-surface px-4 py-3 text-sm text-muted">
+                Desk is drafting…
+              </div>
+            </div>
+          )}
         </div>
 
         <form
           className="mt-3 border-t border-line pt-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (busy) return;
-            setBusy(true);
-            setNote("");
-            void send({ data: { threadId: data.chat.thread?.id ?? 0, clientId, text: draft } })
-              .then((result) => {
-                setDraft("");
-                setNote(result.model === "grok-4.5" ? "" : "Saved a checklist because Grok is not available.");
-                return router.invalidate();
-              })
-              .catch((err: unknown) => setNote(err instanceof Error ? err.message : "Could not send"))
-              .finally(() => setBusy(false));
+            void onSend();
           }}
         >
           <div className="mb-2 flex gap-2 overflow-x-auto pb-1">
@@ -210,6 +312,7 @@ function ChatPage() {
               <button
                 key={item.id}
                 type="button"
+                title={item.hint}
                 className={`min-h-11 shrink-0 rounded-full px-4 text-sm ${
                   lane === item.id ? "bg-brass font-medium text-ink" : "border border-line text-fg"
                 }`}
@@ -224,8 +327,8 @@ function ChatPage() {
               <button
                 key={item.label}
                 type="button"
-                className="min-h-11 shrink-0 rounded-full border border-line px-4 text-sm text-fg"
-                onClick={() => setDraft((current) => (current.trim() ? `${current.trim()}\n${item.text}` : item.text))}
+                className="min-h-11 shrink-0 rounded-full border border-line px-4 text-sm text-fg hover:border-brass"
+                onClick={() => applyPrompt(item.text)}
               >
                 {item.label}
               </button>
@@ -235,24 +338,35 @@ function ChatPage() {
             <label className="grid flex-1 gap-1 text-sm text-muted">
               Message
               <textarea
+                ref={textareaRef}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    event.preventDefault();
+                    void onSend();
+                  }
+                }}
                 rows={3}
                 className="min-h-11 rounded-lg border border-line bg-surface px-3 py-2 text-fg"
-                placeholder="Paste a page, an ad, or numbers. Or pick a prompt."
+                placeholder="Paste a page, an ad, or numbers — or pick a prompt above."
               />
             </label>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !draft.trim()}
               className="min-h-11 rounded-full bg-brass px-5 text-sm font-medium text-ink disabled:opacity-60"
             >
               {busy ? "Sending" : "Send"}
             </button>
           </div>
-          {note && <p className="mt-2 text-sm text-muted">{note}</p>}
+          {note && (
+            <p className="mt-2 text-sm text-sage" role="status">
+              {note}
+            </p>
+          )}
           <p className="mt-2 text-xs text-muted">
-            This desk does not sign into your accounts, import contacts, or send mail. Copy the reply and send it yourself.
+            ⌘/Ctrl + Enter to send. This desk does not sign into accounts or send mail. Copy the reply, or save it to Pipeline to approve and queue.
           </p>
         </form>
       </div>
