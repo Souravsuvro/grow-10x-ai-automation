@@ -379,7 +379,9 @@ export const setApproval = createServerFn({ method: "POST" })
     await sql`
       update content_items
       set approval_status = ${data.decision}, status = ${status}
-      where id = ${data.contentId}
+      where id = ${data.contentId} and exists (
+        select 1 from clients c where c.id = content_items.client_id and c.owner_id = ${userId}
+      )
     `;
     await sql`insert into activity_logs (owner_id, event, detail) values (${userId}, 'approval', ${`#${data.contentId} ${data.decision}`})`;
     return { ok: true };
