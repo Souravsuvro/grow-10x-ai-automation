@@ -100,7 +100,7 @@ export const listChat = createServerFn({ method: "GET" }).handler(async () => {
   const threads = await sql<{ id: string; title: string; created_at: string }>`
     select id, title, created_at::text as created_at
     from chat_threads where owner_id = ${userId}
-    order by id desc
+    order by chat_threads.created_at desc, id desc
     limit 1
   `;
   const thread = threads[0];
