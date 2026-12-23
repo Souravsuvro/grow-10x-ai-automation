@@ -152,7 +152,7 @@ function ChatPage() {
     setBusy(true);
     setNote("");
     try {
-      const result = await send({ data: { threadId: data.chat.thread?.id ?? 0, clientId, text: draft } });
+      const result = await send({ data: { threadId: data.chat.thread?.id ?? "", clientId, text: draft } });
       setDraft("");
       setNote(result.model === "grok-4.5" ? "" : "Saved a checklist because Grok is not available.");
       await router.invalidate();
